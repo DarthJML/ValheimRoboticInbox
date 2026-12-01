@@ -28,6 +28,9 @@ namespace DarthJML.RoboticInbox
         static AssetBundle _bundle;
         static bool _loadFailed;
         static Material _material;
+        static Texture2D _originalEmissionTex;
+        static Texture2D _grayscaleEmissionTex;
+        static bool _grayscaleTried;
 
         static AssetBundle LoadBundle()
         {
@@ -178,7 +181,12 @@ namespace DarthJML.RoboticInbox
             {
                 string prop = TextureSlots[i, 0], asset = TextureSlots[i, 1];
                 var tex = bundle.LoadAsset<Texture2D>(asset);
-                if (tex != null && mat.HasProperty(prop)) { mat.SetTexture(prop, tex); set.Add(prop + "=" + asset); }
+                if (tex != null && mat.HasProperty(prop))
+                {
+                    mat.SetTexture(prop, tex);
+                    set.Add(prop + "=" + asset);
+                    if (prop == "_EmissionMap") _originalEmissionTex = tex;
+                }
                 else missing.Add(prop + (tex == null ? "(no texture)" : "(no property)"));
             }
             if (mat.HasProperty("_MainTex")) { mat.mainTextureScale = Vector2.one; mat.mainTextureOffset = Vector2.zero; }
@@ -191,7 +199,7 @@ namespace DarthJML.RoboticInbox
             SetColor(mat, "_Color", Color.white, set, missing);
             SetColor(mat, "_MetalColor", Color.white, set, missing);
             UpdateGlow(mat);
-            set.Add("_EmissionColor=white*" + RoboticInboxPlugin.GlowIntensity.Value);
+            set.Add("_EmissionColor=" + RoboticInboxPlugin.GlowColor.Value + "*" + RoboticInboxPlugin.GlowIntensity.Value);
 
             var props = new List<string>();
             if (shader != null)
@@ -204,12 +212,203 @@ namespace DarthJML.RoboticInbox
             return mat;
         }
 
-        // Emission texture is already cyan; the colour is a white HDR multiplier (vanilla glow ~1-2).
+        static readonly Color DefaultCyan = new Color(0.23f, 0.91f, 1.0f, 1.0f);
+
+        internal static readonly string[] ColorPresets =
+            { "Cyan", "Gold", "Green", "Purple", "Red", "Blue", "Orange", "Pink", "White" };
+
+        static readonly string[] HotkeyCycle =
+            { "Cyan", "Gold", "Green", "Purple", "Red", "Blue", "Orange", "Pink", "White", "Rainbow", "Aurora" };
+
+        internal static string ActiveEffectMode()
+        {
+            string eff = (RoboticInboxPlugin.GlowEffect?.Value ?? "").Trim();
+            string col = (RoboticInboxPlugin.GlowColor?.Value ?? "").Trim();
+            if (col.Equals("Rainbow", StringComparison.OrdinalIgnoreCase)) return "Rainbow";
+            if (col.Equals("Aurora", StringComparison.OrdinalIgnoreCase)) return "Aurora";
+            if (eff.Equals("Rainbow", StringComparison.OrdinalIgnoreCase)) return "Rainbow";
+            if (eff.Equals("Aurora", StringComparison.OrdinalIgnoreCase)) return "Aurora";
+            if (eff.Equals("Pulse", StringComparison.OrdinalIgnoreCase)) return "Pulse";
+            return "Solid";
+        }
+
+        internal static string CurrentGlowColorLabel()
+        {
+            string eff = ActiveEffectMode();
+            if (eff == "Rainbow" || eff == "Aurora") return eff;
+            string raw = (RoboticInboxPlugin.GlowColor?.Value ?? "").Trim();
+            string name = raw.Length == 0 ? "Cyan" : raw;
+            return eff == "Pulse" ? name + " (Pulse)" : name;
+        }
+
+        internal static void CycleHotkeyPreset(out string nextColor, out string nextEffect)
+        {
+            string eff = ActiveEffectMode();
+            string cur = (eff == "Rainbow" || eff == "Aurora")
+                ? eff
+                : ((RoboticInboxPlugin.GlowColor?.Value ?? "").Trim());
+            int idx = -1;
+            for (int i = 0; i < HotkeyCycle.Length; i++)
+            {
+                if (cur.Equals(HotkeyCycle[i], StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+            }
+            string pick = HotkeyCycle[(idx + 1) % HotkeyCycle.Length];
+            if (pick == "Rainbow" || pick == "Aurora")
+            {
+                nextColor = RoboticInboxPlugin.GlowColor != null ? RoboticInboxPlugin.GlowColor.Value : "Cyan";
+                if (nextColor.Equals("Rainbow", StringComparison.OrdinalIgnoreCase) || nextColor.Equals("Aurora", StringComparison.OrdinalIgnoreCase))
+                    nextColor = "Cyan";
+                nextEffect = pick;
+            }
+            else
+            {
+                nextColor = pick;
+                nextEffect = eff == "Pulse" ? "Pulse" : "Solid";
+            }
+        }
+
+        static Color EvaluateAurora(float t)
+        {
+            // Norse Northern Lights: smooth Cyan -> Jade Green -> Arcane Purple cycle
+            float p = Mathf.Repeat(t, 3f);
+            Color cCyan = new Color(0.18f, 0.94f, 1.00f, 1f);
+            Color cGreen = new Color(0.20f, 1.00f, 0.52f, 1f);
+            Color cPurple = new Color(0.72f, 0.34f, 1.00f, 1f);
+            if (p < 1f) return Color.Lerp(cCyan, cGreen, Mathf.SmoothStep(0f, 1f, p));
+            if (p < 2f) return Color.Lerp(cGreen, cPurple, Mathf.SmoothStep(0f, 1f, p - 1f));
+            return Color.Lerp(cPurple, cCyan, Mathf.SmoothStep(0f, 1f, p - 2f));
+        }
+
+        internal static Color CurrentGlowColor()
+        {
+            float speed = RoboticInboxPlugin.GlowSpeed != null ? Mathf.Clamp(RoboticInboxPlugin.GlowSpeed.Value, 0.2f, 3f) : 1f;
+            string eff = ActiveEffectMode();
+            if (eff == "Rainbow")
+                return Color.HSVToRGB(Mathf.Repeat(Time.unscaledTime * 0.16f * speed, 1f), 0.90f, 1f);
+            if (eff == "Aurora")
+                return EvaluateAurora(Time.unscaledTime * 0.35f * speed);
+            return ParseGlowColor(RoboticInboxPlugin.GlowColor?.Value, out _);
+        }
+
+        internal static Color ParseGlowColor(string raw, out bool isDefaultCyan)
+        {
+            isDefaultCyan = false;
+            string key = (raw ?? "").Trim();
+            if (key.Length == 0 ||
+                key.Equals("Cyan", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("CyberCyan", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("Default", StringComparison.OrdinalIgnoreCase))
+            {
+                isDefaultCyan = true;
+                return DefaultCyan;
+            }
+            if (key.Equals("Gold", StringComparison.OrdinalIgnoreCase)) return new Color(1.00f, 0.78f, 0.27f, 1f);
+            if (key.Equals("Green", StringComparison.OrdinalIgnoreCase)) return new Color(0.23f, 1.00f, 0.48f, 1f);
+            if (key.Equals("Purple", StringComparison.OrdinalIgnoreCase)) return new Color(0.76f, 0.36f, 1.00f, 1f);
+            if (key.Equals("Red", StringComparison.OrdinalIgnoreCase)) return new Color(1.00f, 0.25f, 0.25f, 1f);
+            if (key.Equals("Blue", StringComparison.OrdinalIgnoreCase)) return new Color(0.24f, 0.55f, 1.00f, 1f);
+            if (key.Equals("Orange", StringComparison.OrdinalIgnoreCase)) return new Color(1.00f, 0.53f, 0.15f, 1f);
+            if (key.Equals("Pink", StringComparison.OrdinalIgnoreCase)) return new Color(1.00f, 0.36f, 0.78f, 1f);
+            if (key.Equals("White", StringComparison.OrdinalIgnoreCase)) return Color.white;
+
+            string html = key.StartsWith("#", StringComparison.Ordinal) ? key : "#" + key;
+            if (ColorUtility.TryParseHtmlString(html, out Color parsed))
+            {
+                parsed.a = 1f;
+                return parsed;
+            }
+            isDefaultCyan = true;
+            return DefaultCyan;
+        }
+
+        // Builds a grayscale luminance copy of the baked cyan emission map once so any custom
+        // rune color (gold, red, purple, etc.) shines at full brightness without needing a bundle rebuild.
+        static Texture2D GetGrayscaleEmission()
+        {
+            if (_grayscaleEmissionTex != null || _grayscaleTried || _originalEmissionTex == null)
+                return _grayscaleEmissionTex;
+            _grayscaleTried = true;
+            RenderTexture rt = null;
+            RenderTexture prev = RenderTexture.active;
+            try
+            {
+                int w = _originalEmissionTex.width;
+                int h = _originalEmissionTex.height;
+                rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.Default, RenderTextureReadWrite.Linear);
+                Graphics.Blit(_originalEmissionTex, rt);
+                RenderTexture.active = rt;
+
+                var tex = new Texture2D(w, h, TextureFormat.RGBA32, true, true);
+                tex.name = "cybercrate_v3_emission_gray";
+                tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                var pixels = tex.GetPixels32();
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    var p = pixels[i];
+                    byte m = p.r >= p.g ? (p.r >= p.b ? p.r : p.b) : (p.g >= p.b ? p.g : p.b);
+                    pixels[i] = new Color32(m, m, m, p.a);
+                }
+                tex.SetPixels32(pixels);
+                tex.Apply(true, true);
+                _grayscaleEmissionTex = tex;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("RoboticInbox: could not build grayscale emission mask, tinting original map: " + e.Message);
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                if (rt != null) RenderTexture.ReleaseTemporary(rt);
+            }
+            return _grayscaleEmissionTex;
+        }
+
+        // Default Solid Cyan uses the baked cyan emission texture directly (identical to 1.3.0);
+        // any custom color or RGB/Aurora mode swaps to the runtime grayscale mask so every hue glows cleanly.
         internal static void UpdateGlow(Material mat = null)
         {
             mat = mat ?? _material;
-            if (mat != null && mat.HasProperty("_EmissionColor"))
-                mat.SetColor("_EmissionColor", Color.white * RoboticInboxPlugin.GlowIntensity.Value);
+            if (mat == null || !mat.HasProperty("_EmissionColor")) return;
+            float baseIntensity = RoboticInboxPlugin.GlowIntensity != null ? RoboticInboxPlugin.GlowIntensity.Value : 3f;
+            float speed = RoboticInboxPlugin.GlowSpeed != null ? Mathf.Clamp(RoboticInboxPlugin.GlowSpeed.Value, 0.2f, 3f) : 1f;
+            string eff = ActiveEffectMode();
+
+            if (eff == "Rainbow" || eff == "Aurora")
+            {
+                var gray = GetGrayscaleEmission();
+                if (gray != null && mat.HasProperty("_EmissionMap"))
+                    mat.SetTexture("_EmissionMap", gray);
+                Color c = CurrentGlowColor();
+                float shimmer = 0.82f + 0.26f * Mathf.Sin(Time.unscaledTime * 2.2f * speed);
+                mat.SetColor("_EmissionColor", c * (baseIntensity * shimmer));
+                return;
+            }
+
+            float mult = eff == "Pulse"
+                ? (0.20f + 0.95f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 2.6f * speed)))
+                : 1f;
+            var color = ParseGlowColor(RoboticInboxPlugin.GlowColor?.Value, out bool isDefaultCyan);
+            if (isDefaultCyan)
+            {
+                if (_originalEmissionTex != null && mat.HasProperty("_EmissionMap"))
+                    mat.SetTexture("_EmissionMap", _originalEmissionTex);
+                mat.SetColor("_EmissionColor", Color.white * (baseIntensity * mult));
+            }
+            else
+            {
+                var gray = GetGrayscaleEmission();
+                if (gray != null && mat.HasProperty("_EmissionMap"))
+                    mat.SetTexture("_EmissionMap", gray);
+                mat.SetColor("_EmissionColor", color * (baseIntensity * mult));
+            }
+        }
+
+        internal static void TickAnimatedGlow()
+        {
+            if (_material == null) return;
+            if (ActiveEffectMode() == "Solid") return;
+            UpdateGlow(_material);
         }
 
         static void SetFloat(Material m, string p, float v, List<string> set, List<string> missing)

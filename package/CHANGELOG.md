@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+- Custom rune glow colors (`Visual.GlowColor`): pick from presets (`Cyan`, `Gold`, `Green`, `Purple`, `Red`, `Blue`, `Orange`, `Pink`, `White`) or any `#RRGGBB` hex code. Client-only, applies live.
+- Hover readout (`Visual.ShowRangeInHover`, default on): shows how many nearby chests are in sorting range when you look at a Cybercrate.
+- Updated `website_url` to the exact GitHub source repo and added clickable suite links to AutoTorch and Sort & Search.
+- Server and all players must update to 1.4.0 together.
+
 ## 1.3.0
 - Ground pickup: the inbox collects loose items lying on the ground near it (20 m by default) and sorts them.
   Items a player throws down are left alone.

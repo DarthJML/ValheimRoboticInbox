@@ -13,7 +13,7 @@ namespace DarthJML.RoboticInbox
     {
         public const string PluginGuid = "com.darthjml.roboticinbox";
         public const string PluginName = "RoboticInbox";
-        public const string PluginVersion = "1.3.0";
+        public const string PluginVersion = "1.4.0";
 
         public static ConfigEntry<float> ScanRadius;
         public static ConfigEntry<int> InboxWidth;
@@ -21,6 +21,11 @@ namespace DarthJML.RoboticInbox
         public static ConfigEntry<bool> DebugLog;
         public static ConfigEntry<bool> Enabled;
         public static ConfigEntry<float> GlowIntensity;
+        public static ConfigEntry<string> GlowColor;
+        public static ConfigEntry<string> GlowEffect;
+        public static ConfigEntry<float> GlowSpeed;
+        public static ConfigEntry<KeyboardShortcut> CycleColorKey;
+        public static ConfigEntry<bool> ShowRangeInHover;
         public static ConfigEntry<bool> RequireMod;
         public static ConfigEntry<bool> PickupEnabled;
         public static ConfigEntry<float> PickupRadius;
@@ -61,13 +66,22 @@ namespace DarthJML.RoboticInbox
 
         void Awake()
         {
+            Instance = this;
             ScanRadius = Config.Bind("General", "ScanRadius", 20f, new ConfigDescription("How far (meters) the inbox looks for matching chests. One floor tile = 2 m. Server value is enforced on clients.", new AcceptableValueRange<float>(1f, 64f)));
             InboxWidth = Config.Bind("Inbox", "Columns", 8, new ConfigDescription("Inbox slot columns (wood chest = 5, max 8). Applies on world load; server value is enforced on clients.", new AcceptableValueRange<int>(1, 8)));
             InboxHeight = Config.Bind("Inbox", "Rows", 4, new ConfigDescription("Inbox slot rows (wood chest = 2). Applies on world load; server value is enforced on clients.", new AcceptableValueRange<int>(1, 8)));
             DebugLog = Config.Bind("General", "Debug", false, "Enable debug logging.");
             Enabled = Config.Bind("General", "Enabled", true, "Enable auto-dispersion.");
-            GlowIntensity = Config.Bind("Visual", "GlowIntensity", 3f, new ConfigDescription("Brightness of the Cybercrate's cyan runes (0 = off). Client-only, applies live.", new AcceptableValueRange<float>(0f, 10f)));
+            GlowIntensity = Config.Bind("Visual", "GlowIntensity", 3f, new ConfigDescription("Brightness of the Cybercrate's runes (0 = off). Client-only, applies live.", new AcceptableValueRange<float>(0f, 10f)));
             GlowIntensity.SettingChanged += (_, __) => Cybercrate.UpdateGlow();
+            GlowColor = Config.Bind("Visual", "GlowColor", "Cyan", "Color of the Cybercrate's glowing runes. Presets: Cyan, Gold, Green, Purple, Red, Blue, Orange, Pink, White, or any #RRGGBB hex code. Client-only, applies live.");
+            GlowColor.SettingChanged += (_, __) => Cybercrate.UpdateGlow();
+            GlowEffect = Config.Bind("Visual", "GlowEffect", "Solid", "Animation mode for the Cybercrate's runes: Solid, Pulse (breathing), Rainbow (RGB cycle), or Aurora (Northern Lights). Client-only, applies live.");
+            GlowEffect.SettingChanged += (_, __) => Cybercrate.UpdateGlow();
+            GlowSpeed = Config.Bind("Visual", "GlowSpeed", 1f, new ConfigDescription("Animation speed multiplier for Pulse, Rainbow, and Aurora effects (0.2 = very slow, 1 = normal, 3 = fast). Client-only.", new AcceptableValueRange<float>(0.2f, 3f)));
+            GlowSpeed.SettingChanged += (_, __) => Cybercrate.UpdateGlow();
+            CycleColorKey = Config.Bind("Visual", "CycleColorKey", new KeyboardShortcut(KeyCode.F7), "In-game hotkey to cycle the Cybercrate's rune glow color and RGB modes live (client-only, saves to config). Set to None to disable.");
+            ShowRangeInHover = Config.Bind("Visual", "ShowRangeInHover", true, "Show how many nearby chests are in sorting range when hovering over a Cybercrate. Client-only.");
             RequireMod = Config.Bind("Server", "RequireMod", true, "Server/host only: disconnect players who don't have RoboticInbox or have a different version. If false, they may join and only a warning is logged.");
 
             PickupEnabled = Config.Bind("GroundPickup", "Enabled", true, "The inbox collects loose items lying on the ground near it (for example drops from a wolf farm). It never harvests crops or plants, never takes placed items, and leaves items a player threw down. Server value is enforced on clients.");
@@ -84,6 +98,10 @@ namespace DarthJML.RoboticInbox
         {
             try { ConfigSync.Tick(); }
             catch (Exception e) { Logger.LogWarning(e); }
+            try { CheckColorHotkey(); }
+            catch (Exception e) { Logger.LogWarning(e); }
+            try { Cybercrate.TickAnimatedGlow(); }
+            catch (Exception e) { if (DebugLog.Value) Logger.LogWarning(e); }
             if (!Enabled.Value) return;
             if (PickupOn)
             {
@@ -193,7 +211,60 @@ namespace DarthJML.RoboticInbox
             container.m_height = Height;
         }
 
-        static bool IsInbox(Container c) => c.name.StartsWith(PrefabName, StringComparison.Ordinal);
+        public static RoboticInboxPlugin Instance { get; private set; }
+
+        public static void SetTheme(string color, string effect, float speed, float intensity)
+        {
+            if (!string.IsNullOrWhiteSpace(color) && GlowColor != null) GlowColor.Value = color.Trim();
+            if (!string.IsNullOrWhiteSpace(effect) && GlowEffect != null) GlowEffect.Value = effect.Trim();
+            if (GlowSpeed != null) GlowSpeed.Value = Mathf.Clamp(speed, 0.2f, 3f);
+            if (GlowIntensity != null) GlowIntensity.Value = Mathf.Clamp(intensity, 0f, 10f);
+            Cybercrate.UpdateGlow();
+            Instance?.Config.Save();
+        }
+
+        void CheckColorHotkey()
+        {
+            if (CycleColorKey == null || CycleColorKey.Value.MainKey == KeyCode.None) return;
+            if (Player.m_localPlayer == null) return;
+            if (Chat.instance != null && Chat.instance.HasFocus()) return;
+            if (Console.IsVisible() || Menu.IsVisible() || TextInput.IsVisible() || Minimap.IsOpen()) return;
+            if (!CycleColorKey.Value.IsDown()) return;
+
+            Cybercrate.CycleHotkeyPreset(out string nextColor, out string nextEffect);
+            GlowColor.Value = nextColor;
+            GlowEffect.Value = nextEffect;
+            Cybercrate.UpdateGlow();
+            Config.Save();
+            if (MessageHud.instance != null)
+            {
+                string hex = ColorUtility.ToHtmlStringRGB(Cybercrate.CurrentGlowColor());
+                MessageHud.instance.ShowMessage(MessageHud.MessageType.TopLeft, $"Cybercrate rune: <color=#{hex}>{Cybercrate.CurrentGlowColorLabel()}</color>");
+            }
+        }
+
+        internal static bool IsInbox(Container c) => c != null && c.name.StartsWith(PrefabName, StringComparison.Ordinal);
+
+        internal static int CountReachableChests(Container inbox)
+        {
+            var player = Player.m_localPlayer;
+            if (inbox == null || player == null) return 0;
+            float r2 = Radius * Radius;
+            long playerId = player.GetPlayerID();
+            var pos = inbox.transform.position;
+            int count = 0;
+            for (int i = 0; i < Containers.Count; i++)
+            {
+                var c = Containers[i];
+                if (c == null || c == inbox || IsInbox(c)) continue;
+                if ((c.transform.position - pos).sqrMagnitude > r2) continue;
+                if (c.GetInventory() == null) continue;
+                if (!ContainerCheckAccess(c, playerId)) continue;
+                if (c.GetComponentInParent<TombStone>() != null) continue;
+                count++;
+            }
+            return count;
+        }
 
         // We may only write a container we own, that nobody has open, and whose local inventory
         // reflects the latest ZDO data (ownership can arrive before Container.CheckForChanges reloads;
@@ -287,6 +358,26 @@ namespace DarthJML.RoboticInbox
         static void Postfix(Container __instance)
         {
             if (__instance.GetInventory() != null) RoboticInboxPlugin.Containers.Add(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(Container), nameof(Container.GetHoverText))]
+    public static class Container_GetHoverText_Patch
+    {
+        static void Postfix(Container __instance, ref string __result)
+        {
+            if (!RoboticInboxPlugin.IsInbox(__instance) || string.IsNullOrEmpty(__result)) return;
+            string hex = ColorUtility.ToHtmlStringRGB(Cybercrate.CurrentGlowColor());
+            if (RoboticInboxPlugin.ShowRangeInHover != null && RoboticInboxPlugin.ShowRangeInHover.Value)
+            {
+                int count = RoboticInboxPlugin.CountReachableChests(__instance);
+                int meters = Mathf.RoundToInt(RoboticInboxPlugin.Radius);
+                __result += $"\n<color=#{hex}>{count} {(count == 1 ? "chest" : "chests")} in range ({meters}m)</color>";
+            }
+            if (RoboticInboxPlugin.CycleColorKey != null && RoboticInboxPlugin.CycleColorKey.Value.MainKey != KeyCode.None)
+            {
+                __result += $"\n[<color=yellow><b>{RoboticInboxPlugin.CycleColorKey.Value}</b></color>] Rune color: <color=#{hex}>{Cybercrate.CurrentGlowColorLabel()}</color>";
+            }
         }
     }
 

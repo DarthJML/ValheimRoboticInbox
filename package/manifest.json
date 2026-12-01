@@ -1,9 +1,9 @@
 {
   "name": "RoboticInbox",
-  "version_number": "1.3.0",
-  "website_url": "",
-  "description": "The Cybercrate: a glowing Viking crate that auto-sorts items into nearby chests and collects drops from the ground. Inspired by the 7 Days to Die Robotic Inbox. Server and all players need it.",
+  "version_number": "1.4.0",
+  "website_url": "https://github.com/DarthJML/ValheimRoboticInbox",
+  "description": "The Cybercrate: a glowing Viking crate that auto-sorts loot into nearby chests, collects ground drops, and now supports custom rune glow colors. Inspired by the 7 Days to Die Robotic Inbox by Kanaverum. Server and all players need it.",
   "dependencies": [
-    "denikson-BepInExPack_Valheim-5.4.2351"
+    "denikson-BepInExPack_Valheim-5.4.2360"
   ]
 }
